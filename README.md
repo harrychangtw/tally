@@ -3,12 +3,16 @@
 Claude and Antigravity usage limits in one line, in your prompt or when a shell opens.
 
 ```
-claude 56% · 67%   org 91% (4:50pm) · 29% (3h)   agy 0% · 30%
+claude 31% (8pm) · 67%   org 62% (out ~7:20pm, resets 8pm) · 29%   agy 0% · 30%
 ```
 
 For each account: how much of the 5-hour limit is used, then of the weekly limit.
 
-- From 80% the number is yellow and its reset time follows; from 95% it is red.
+- The 5-hour number is followed by its reset time, the weekly number only from 80%.
+- `out ~7:20pm` appears when the 5-hour limit would run out before it resets, at your average pace
+  since the window started. It is slow to notice a burst after a quiet start, and says nothing in
+  the first 30 minutes, below 10%, or on a reading more than five minutes old.
+- From 80% a number is yellow, from 95% red.
 - `–` means the window has reset since the last reading, or was never seen.
 - A dim number with an age, such as `(12m)`, was read more than five minutes ago.
 

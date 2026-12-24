@@ -48,6 +48,14 @@ fn payload(five: u32, seven: u32) -> String {
     )
 }
 
+/// What was printed, less the reset times, which depend on when and where the test runs.
+fn without_times(shown: &Output) -> String {
+    let text = String::from_utf8_lossy(&shown.stdout);
+    let mut parts = text.split(" (");
+    let first = parts.next().unwrap().to_owned();
+    parts.fold(first, |line, part| line + part.split_once(')').unwrap().1)
+}
+
 fn assert_silent(output: &Output) {
     assert!(output.status.success());
     assert!(output.stdout.is_empty() && output.stderr.is_empty());
@@ -64,10 +72,7 @@ fn records_two_accounts_and_shows_them() {
     ));
     assert_silent(&tally(&home, &["record"], None, &payload(55, 66)));
     let shown = tally(&home, &[], None, "");
-    assert_eq!(
-        String::from_utf8(shown.stdout).unwrap(),
-        "claude 55% · 66%   org 43% · 29%\n"
-    );
+    assert_eq!(without_times(&shown), "claude 55% · 66%   org 43% · 29%\n");
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -78,10 +83,7 @@ fn records_agy_apart_from_claude() {
     assert_silent(&tally(&home, &["record", "agy"], None, quota));
     assert_silent(&tally(&home, &["record"], None, &payload(5, 6)));
     let shown = tally(&home, &[], None, "");
-    assert_eq!(
-        String::from_utf8(shown.stdout).unwrap(),
-        "claude 5% · 6%   agy – · –\n"
-    );
+    assert_eq!(without_times(&shown), "claude 5% · 6%   agy – · –\n");
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -126,10 +128,7 @@ echo "Current week (all models): 0% used""#;
     tally(&home, &["record"], Some("/x/.claude-org"), &payload(8, 9));
     let shown = tally(&home, &["now"], Some("/x/.claude-org"), "");
     // Without a reset time only 0% is believable, so the 5-hour numbers stay as saved.
-    assert_eq!(
-        String::from_utf8(shown.stdout).unwrap(),
-        "claude 5% · 0%   org 8% · 0%\n"
-    );
+    assert_eq!(without_times(&shown), "claude 5% · 0%   org 8% · 0%\n");
     assert_eq!(shown.status.code(), Some(1));
     let error = String::from_utf8(shown.stderr).unwrap();
     assert_eq!(error, "tally: no live limits for claude, org\n");
@@ -141,10 +140,7 @@ echo "Current week (all models): 0% used""#;
             .replace("five=3", "five=0"),
     );
     let shown = tally(&home, &["now"], None, "");
-    assert_eq!(
-        String::from_utf8(shown.stdout).unwrap(),
-        "claude 0% · 0%   org 0% · 0%\n"
-    );
+    assert_eq!(without_times(&shown), "claude 0% · 0%   org 0% · 0%\n");
     assert!(shown.status.success() && shown.stderr.is_empty());
     fs::remove_dir_all(home).unwrap();
 }
@@ -159,7 +155,7 @@ fn refresh_is_silent_and_shared_by_shells_opened_together() {
     assert_silent(&tally(&home, &["refresh"], None, ""));
     assert_eq!(runs(&home, "claude"), 1);
     let shown = tally(&home, &[], None, "");
-    assert_eq!(String::from_utf8(shown.stdout).unwrap(), "claude 5% · 6%\n");
+    assert_eq!(without_times(&shown), "claude 5% · 6%\n");
     fs::remove_dir_all(home).unwrap();
 }
 
