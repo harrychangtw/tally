@@ -70,7 +70,7 @@ format = "$output"
 ```
 
 Accounts are named after their directory: `~/.claude` is `claude`, `~/.claude-org` is `org`. Two
-directories with the same last name would share one entry.
+directories with the same last name would share one entry. `agy` is taken by the Antigravity CLI.
 
 To undo it, remove those lines, `~/.local/bin/tally` and `~/.local/state/tally`.
 
