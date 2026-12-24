@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "usage: tally [show]    print every account's saved limits
+       tally prompt    the same for a shell prompt: coloured although stdout is a pipe
        tally record    save the limits in a Claude Code status line payload on stdin";
 
 fn main() -> ExitCode {
@@ -21,7 +22,8 @@ fn main() -> ExitCode {
         _ => None,
     };
     match command {
-        Some("show") => show(),
+        Some("show") => show(io::stdout().is_terminal()),
+        Some("prompt") => show(true),
         Some("record") => record(),
         Some("help" | "-h" | "--help") => println!("{USAGE}"),
         _ => {
@@ -32,11 +34,11 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Prints the line, or nothing when no account has saved limits.
-fn show() {
+/// Prints the line, or nothing when no account has saved limits. `NO_COLOR` always wins.
+fn show(colour: bool) {
     let Some(dir) = state_dir() else { return };
     let now = now();
-    let colour = io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    let colour = colour && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let line = line::render(&store::load_all(&dir, now), now, colour, line::local_time);
     if !line.is_empty() {
         // A closed terminal is no reason to complain while a shell starts.

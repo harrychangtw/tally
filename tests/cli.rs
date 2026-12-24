@@ -18,7 +18,8 @@ fn tally(home: &Path, args: &[&str], config_dir: Option<&str>, input: &str) -> O
     command
         .args(args)
         .env("HOME", home)
-        .env_remove("CLAUDE_CONFIG_DIR");
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("NO_COLOR");
     if let Some(dir) = config_dir {
         command.env("CLAUDE_CONFIG_DIR", dir);
     }
@@ -64,6 +65,20 @@ fn records_two_accounts_and_shows_them() {
     assert_eq!(
         String::from_utf8(shown.stdout).unwrap(),
         "claude 55% · 66%   org 43% · 29%\n"
+    );
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn prompt_is_coloured_through_a_pipe() {
+    let home = test_home("prompt");
+    assert_silent(&tally(&home, &["prompt"], None, ""));
+    tally(&home, &["record"], None, &payload(96, 1));
+    let shown = tally(&home, &["prompt"], None, "");
+    assert!(
+        String::from_utf8(shown.stdout)
+            .unwrap()
+            .contains("\x1b[31m96%\x1b[0m")
     );
     fs::remove_dir_all(home).unwrap();
 }

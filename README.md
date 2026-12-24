@@ -1,6 +1,6 @@
 # tally
 
-Claude usage limits in one line when a shell opens.
+Claude usage limits in one line, in your prompt or when a shell opens.
 
 ```
 claude 56% · 67%   org 91% (4:50pm) · 29% (3h)
@@ -42,7 +42,21 @@ through `CLAUDE_CONFIG_DIR`:
 "statusLine": { "type": "command", "command": "~/.local/bin/tally record" }
 ```
 
-And at the end of `~/.zshrc`:
+Then show it in one of two places.
+
+**In a [Starship](https://starship.rs) prompt**, redrawn with every prompt. Put `${custom.tally}`
+where you want it in `format`, and add to `~/.config/starship.toml`, with your own home directory:
+
+```toml
+[custom.tally]
+shell = ["/Users/you/.local/bin/tally"]
+command = "prompt"
+use_stdin = false
+when = true
+format = "$output"
+```
+
+**Once, when a shell opens**, at the end of `~/.zshrc`:
 
 ```sh
 [[ -o interactive && -x ~/.local/bin/tally ]] && ~/.local/bin/tally
