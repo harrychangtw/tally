@@ -10,7 +10,8 @@ For each account: how much of the 5-hour limit is used, then of the weekly limit
 
 - From 80% the number is yellow and its reset time follows; from 95% it is red.
 - `–` means the window has reset since the last reading, or was never seen.
-- A trailing `(3h)` is the age of the reading, shown once it is over an hour old.
+- A trailing `(3h)` is the age of the reading, shown once it is over an hour old. An idle session
+  that repeats the same number makes it look new again.
 
 ## How it works
 
@@ -31,7 +32,7 @@ Needs Rust 1.89 or later and a Claude subscription.
 
 ```sh
 cargo build --release
-mkdir -p ~/.local/bin && cp target/release/tally ~/.local/bin/
+mkdir -p ~/.local/bin && install -m 755 target/release/tally ~/.local/bin/tally
 ```
 
 Add this to `settings.json` in `~/.claude`, and in the directory of every other account you use
@@ -47,7 +48,8 @@ And at the end of `~/.zshrc`:
 [[ -o interactive && -x ~/.local/bin/tally ]] && ~/.local/bin/tally
 ```
 
-Accounts are named after their directory: `~/.claude` is `claude`, `~/.claude-org` is `org`.
+Accounts are named after their directory: `~/.claude` is `claude`, `~/.claude-org` is `org`. Two
+directories with the same last name would share one entry.
 
 To undo it, remove those lines, `~/.local/bin/tally` and `~/.local/state/tally`.
 
