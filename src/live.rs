@@ -25,12 +25,13 @@ pub struct Paths {
 /// Refreshes every saved account, unless another refresh runs or started a moment ago.
 pub fn refresh_if_due(paths: &Paths, now: i64) -> io::Result<()> {
     fs::create_dir_all(&paths.state)?;
-    // Held until this process ends, so that two shells opened together refresh once.
-    let lock = File::create(paths.state.join("refresh.lock"))?;
+    // Account names never start with a dot, so these two files cannot belong to one.
+    // The lock is held until this process ends, so that two shells opened together refresh once.
+    let lock = File::create(paths.state.join(".refresh.lock"))?;
     if lock.try_lock().is_err() {
         return Ok(());
     }
-    let stamp = paths.state.join("refresh.last");
+    let stamp = paths.state.join(".refresh.last");
     let last = fs::read_to_string(&stamp)
         .ok()
         .and_then(|text| text.trim().parse::<i64>().ok());

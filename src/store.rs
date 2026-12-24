@@ -36,9 +36,11 @@ pub fn save(dir: &Path, account: &str, reading: Limits, now: i64) -> io::Result<
     update(dir, account, reading, now, Limits::merge)
 }
 
-/// Saves a reading known to be live: it replaces the saved windows even when it is lower.
+/// Saves a reading known to be live: it replaces what was saved before it, even when it is lower.
 pub fn save_live(dir: &Path, account: &str, reading: Limits, now: i64) -> io::Result<()> {
-    update(dir, account, reading, now, |saved, live| live.or(saved))
+    update(dir, account, reading, now, |saved, live| {
+        live.replace(saved)
+    })
 }
 
 /// Combines a reading with the account's file. A lock covers the read and the write, and a rename
@@ -230,6 +232,14 @@ mod tests {
         save_live(&dir, "claude", live, NOW).unwrap();
         save_live(&dir, "claude", Limits::default(), NOW).unwrap();
         assert_eq!(load_all(&dir, NOW)[0].1, reading(40.0, 60.0));
+        // A slow refresh that started before the saved reading does not lower it.
+        let mut slow = reading(30.0, 61.0);
+        slow.five_hour.as_mut().unwrap().seen_at -= 10;
+        slow.seven_day.as_mut().unwrap().seen_at -= 10;
+        save_live(&dir, "claude", slow, NOW).unwrap();
+        let saved = load_all(&dir, NOW)[0].1;
+        assert_eq!(saved.five_hour, reading(40.0, 0.0).five_hour);
+        assert_eq!(saved.seven_day.unwrap().used_percent, 61.0);
         fs::remove_dir_all(dir).unwrap();
     }
 

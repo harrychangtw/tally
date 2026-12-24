@@ -27,12 +27,12 @@ Numbers are saved in `~/.local/state/tally`, one small file per account, from tw
 
 Printing the line only reads the files. tally itself reads no login and keeps nothing running.
 
-Only accounts that `tally record` has seen are refreshed, and only those in `~/.claude` or
+`claude` and `agy` must be on the `PATH`. Only accounts that `tally record` has seen are refreshed, and only those in `~/.claude` or
 `~/.claude-<name>`. If an update of either tool changes its report, the age keeps growing and
 `tally now` names the account.
 
 Between refreshes the highest reading of a window is kept, because an idle session can repeat an
-old one. A live reading always replaces the saved one.
+old one. That also makes the repeated number look new, until the next live reading replaces it.
 
 ## Install
 

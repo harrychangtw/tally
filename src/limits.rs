@@ -144,11 +144,16 @@ impl Limits {
         self.five_hour.is_none() && self.seven_day.is_none()
     }
 
-    /// This reading, with the windows it lacks taken from the other one.
-    pub fn or(self, other: Self) -> Self {
+    /// This live reading in place of a saved one. A window it lacks, or one that was saved after
+    /// this reading was asked for, is merged instead.
+    pub fn replace(self, saved: Self) -> Self {
+        let pick = |live: Option<Window>, saved: Option<Window>| match (live, saved) {
+            (Some(live), Some(saved)) if saved.seen_at > live.seen_at => Some(saved.newer(live)),
+            (live, saved) => live.or(saved),
+        };
         Self {
-            five_hour: self.five_hour.or(other.five_hour),
-            seven_day: self.seven_day.or(other.seven_day),
+            five_hour: pick(self.five_hour, saved.five_hour),
+            seven_day: pick(self.seven_day, saved.seven_day),
         }
     }
 
