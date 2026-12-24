@@ -3,14 +3,18 @@
 //! Each line is `<window> <used percent> <resets at> <seen at>`.
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
 use crate::limits::{Limits, Window};
 
 const EXTENSION: &str = "limits";
 const DEFAULT_ACCOUNT: &str = "claude";
+const LOCK_TRIES: u32 = 100;
+const LOCK_PAUSE: Duration = Duration::from_millis(10);
 
 /// The short name of the account behind a `CLAUDE_CONFIG_DIR`: `~/.claude-org` is `org`, and
 /// `~/.claude` or no value is `claude`.
@@ -32,9 +36,14 @@ pub fn save(dir: &Path, account: &str, reading: Limits, now: i64) -> io::Result<
     }
     fs::create_dir_all(dir)?;
     let lock = File::create(dir.join(format!("{account}.lock")))?;
-    lock.lock()?;
+    lock_briefly(&lock)?;
     let path = dir.join(format!("{account}.{EXTENSION}"));
-    let saved = load(&path, now);
+    let saved = match fs::read(&path) {
+        Ok(bytes) => parse(&bytes, now),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Limits::default(),
+        // It may hold a newer reading than this one, so leave it alone.
+        Err(error) => return Err(error),
+    };
     let merged = saved.merge(reading);
     if merged == saved {
         return Ok(());
@@ -56,7 +65,7 @@ pub fn load_all(dir: &Path, now: i64) -> Vec<(String, Limits)> {
             if path.extension()? != EXTENSION {
                 return None;
             }
-            let limits = load(&path, now);
+            let limits = parse(&fs::read(&path).ok()?, now);
             let name = path.file_stem()?.to_string_lossy().into_owned();
             (!limits.is_empty()).then_some((name, limits))
         })
@@ -65,11 +74,22 @@ pub fn load_all(dir: &Path, now: i64) -> Vec<(String, Limits)> {
     accounts
 }
 
-/// Reads one file. A missing or damaged file or line counts as never seen.
-fn load(path: &Path, now: i64) -> Limits {
-    let bytes = fs::read(path).unwrap_or_default();
+/// Takes the lock, or gives up after a second: a suspended session may hold it for good.
+fn lock_briefly(lock: &File) -> io::Result<()> {
+    for _ in 0..LOCK_TRIES {
+        match lock.try_lock() {
+            Err(TryLockError::WouldBlock) => thread::sleep(LOCK_PAUSE),
+            Err(TryLockError::Error(error)) => return Err(error),
+            Ok(()) => return Ok(()),
+        }
+    }
+    Err(io::ErrorKind::WouldBlock.into())
+}
+
+/// Reads a saved file's contents. A damaged line counts as never seen.
+fn parse(bytes: &[u8], now: i64) -> Limits {
     let mut limits = Limits::default();
-    for line in String::from_utf8_lossy(&bytes).lines() {
+    for line in String::from_utf8_lossy(bytes).lines() {
         match parse_line(line, now) {
             Some(("five_hour", window)) => limits.five_hour = Some(window),
             Some(("seven_day", window)) => limits.seven_day = Some(window),
@@ -108,7 +128,6 @@ fn to_text(limits: &Limits) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::thread;
 
     const NOW: i64 = 1_798_098_568;
 
@@ -206,6 +225,33 @@ mod tests {
         let limits = load_all(&dir, NOW)[0].1;
         assert_eq!(limits.five_hour, None);
         assert_eq!(limits.seven_day.unwrap().used_percent, 4.0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_file_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("unreadable");
+        save(&dir, "claude", reading(50.0, 60.0), NOW).unwrap();
+        let path = dir.join("claude.limits");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(save(&dir, "claude", reading(40.0, 59.0), NOW).is_err());
+        assert!(load_all(&dir, NOW).is_empty());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(load_all(&dir, NOW)[0].1, reading(50.0, 60.0));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_lock_held_for_good_does_not_block_forever() {
+        let dir = test_dir("held");
+        fs::create_dir_all(&dir).unwrap();
+        let held = File::create(dir.join("claude.lock")).unwrap();
+        held.lock().unwrap();
+        let error = save(&dir, "claude", reading(1.0, 2.0), NOW).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        drop(held);
+        save(&dir, "claude", reading(1.0, 2.0), NOW).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 
