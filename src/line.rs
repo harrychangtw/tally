@@ -1,25 +1,20 @@
 //! The printed line: `claude 56% · 67%   org 91% (4:50pm) · 29% (3h)`.
 
-use std::mem::MaybeUninit;
-
+use crate::clock::LocalTime;
 use crate::limits::{Limits, Window};
 
 const WARN_PERCENT: f64 = 80.0;
 const CRITICAL_PERCENT: f64 = 95.0;
-const HOUR: i64 = 3600;
+const MINUTE: i64 = 60;
+const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
+
+/// A reading older than this shows its age and is dimmed.
+const OLD: i64 = 5 * MINUTE;
 
 const DIM: &str = "2";
 const YELLOW: &str = "33";
 const RED: &str = "31";
-
-/// A moment on the wall clock; `weekday` counts from Sunday.
-#[derive(Clone, Copy)]
-pub struct LocalTime {
-    pub weekday: usize,
-    pub hour: u32,
-    pub minute: u32,
-}
 
 /// All accounts on one line, five-hour window first; empty when there are none.
 pub fn render(
@@ -32,7 +27,7 @@ pub fn render(
         true => format!("\x1b[{code}m{text}\x1b[0m"),
         false => text.to_owned(),
     };
-    let window = |window: Option<Window>| {
+    let window = |window: Option<Window>, old: bool| {
         let Some(window) = window.filter(|w| !w.has_reset(now)) else {
             return paint(DIM, "–");
         };
@@ -40,7 +35,7 @@ pub fn render(
         let percent = window.used_percent.round();
         let text = format!("{percent}%");
         if percent < WARN_PERCENT {
-            return text;
+            return if old { paint(DIM, &text) } else { text };
         }
         let code = if percent < CRITICAL_PERCENT {
             YELLOW
@@ -53,21 +48,23 @@ pub fn render(
         paint(code, &text) + &paint(DIM, &reset)
     };
     let account = |(name, limits): &(String, Limits)| {
-        let age = age_text(limits, now)
+        let age = age_text(limits, now);
+        let old = age.is_some();
+        let age = age
             .map(|age| paint(DIM, &format!(" ({age})")))
             .unwrap_or_default();
         format!(
             "{} {}{}{}{age}",
             paint(DIM, name),
-            window(limits.five_hour),
+            window(limits.five_hour, old),
             paint(DIM, " · "),
-            window(limits.seven_day),
+            window(limits.seven_day, old),
         )
     };
     accounts.iter().map(account).collect::<Vec<_>>().join("   ")
 }
 
-/// Age of the oldest percentage on display, once it is over an hour.
+/// Age of the oldest percentage on display, once that is worth a warning.
 fn age_text(limits: &Limits, now: i64) -> Option<String> {
     let oldest = [limits.five_hour, limits.seven_day]
         .into_iter()
@@ -76,7 +73,8 @@ fn age_text(limits: &Limits, now: i64) -> Option<String> {
         .map(|w| w.seen_at)
         .min()?;
     match now - oldest {
-        ..=HOUR => None,
+        ..=OLD => None,
+        age if age < HOUR => Some(format!("{}m", age / MINUTE)),
         age if age < 2 * DAY => Some(format!("{}h", age / HOUR)),
         age => Some(format!("{}d", age / DAY)),
     }
@@ -95,24 +93,6 @@ fn reset_text(at: LocalTime, seconds_ahead: i64) -> String {
     };
     let half = if at.hour < 12 { "am" } else { "pm" };
     format!("{day}{}{minute}{half}", (at.hour + 11) % 12 + 1)
-}
-
-/// A Unix time on this Mac's clock.
-pub fn local_time(unix: i64) -> Option<LocalTime> {
-    let mut tm = MaybeUninit::<libc::tm>::uninit();
-    // SAFETY: both pointers are valid for the call, and `tm` is only read when localtime_r
-    // reports that it filled it in.
-    let tm = unsafe {
-        if libc::localtime_r(&unix, tm.as_mut_ptr()).is_null() {
-            return None;
-        }
-        tm.assume_init()
-    };
-    Some(LocalTime {
-        weekday: tm.tm_wday as usize,
-        hour: tm.tm_hour as u32,
-        minute: tm.tm_min as u32,
-    })
 }
 
 #[cfg(test)]
@@ -185,10 +165,12 @@ mod tests {
     }
 
     #[test]
-    fn age_appears_after_an_hour() {
+    fn age_appears_after_five_minutes() {
         let line = |age| plain(limits((1.0, NOW + 1), (2.0, NOW + 1), NOW - age));
-        assert_eq!(line(HOUR), "org 1% · 2%");
-        assert_eq!(line(HOUR + 1), "org 1% · 2% (1h)");
+        assert_eq!(line(5 * MINUTE), "org 1% · 2%");
+        assert_eq!(line(5 * MINUTE + 1), "org 1% · 2% (5m)");
+        assert_eq!(line(HOUR - 1), "org 1% · 2% (59m)");
+        assert_eq!(line(HOUR), "org 1% · 2% (1h)");
         assert_eq!(line(2 * DAY - 1), "org 1% · 2% (47h)");
         assert_eq!(line(2 * DAY), "org 1% · 2% (2d)");
         assert_eq!(line(-HOUR), "org 1% · 2%");
@@ -213,6 +195,14 @@ mod tests {
         assert!(line(80.0).contains("\x1b[33m80%\x1b[0m\x1b[2m (4:50pm)\x1b[0m"));
         assert!(line(94.4).contains("\x1b[33m94%"));
         assert!(line(95.0).contains("\x1b[31m95%"));
+    }
+
+    #[test]
+    fn an_old_percentage_is_dimmed() {
+        let limits = limits((7.0, NOW + HOUR), (90.0, NOW + HOUR), NOW - HOUR);
+        let line = render(&[("org".to_owned(), limits)], NOW, true, clock);
+        assert!(line.contains("\x1b[2m7%\x1b[0m"));
+        assert!(line.contains("\x1b[33m90%\x1b[0m"));
     }
 
     #[test]

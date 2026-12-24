@@ -2,10 +2,15 @@
 
 use serde_json::Value;
 
+use crate::clock::{unix_from_local, unix_from_utc};
+
 /// No window is longer than a week; a reset further away than this is not a real one.
 const MAX_RESET_AHEAD: i64 = 8 * 24 * 3600;
 /// Resets closer together than this belong to the same window.
 const SAME_WINDOW: i64 = 60;
+/// How long a live 0% without a reset time is believed. Shorter than any window, so the reset of a
+/// window that starts later is always the newer one.
+const UNUSED_FOR: i64 = 3600;
 
 /// One reading of one usage window. Times are Unix seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +38,15 @@ impl Window {
             used_percent,
             resets_at,
             seen_at,
+        })
+    }
+
+    /// A window that has not started, so it has no reset time yet; `None` if it was used after all.
+    fn unused(used_percent: f64, now: i64) -> Option<Self> {
+        (used_percent == 0.0).then_some(Self {
+            used_percent,
+            resets_at: now + UNUSED_FOR,
+            seen_at: now,
         })
     }
 
@@ -70,15 +84,55 @@ impl Limits {
         }
     }
 
-    /// Reads the Gemini `quota` from an Antigravity CLI status line payload, which says what is
-    /// left, not what is used. A bucket without a reset time has not been used: `None`.
+    /// Reads the Gemini `quota` from an Antigravity CLI status line payload. A bucket without a
+    /// reset time has not been used: `None`.
     pub fn from_agy(payload: &[u8], now: i64) -> Self {
         let payload: Value = serde_json::from_slice(payload).unwrap_or_default();
-        let window = |name: &str| {
-            let bucket = &payload["quota"][name];
-            let used_percent = (1.0 - bucket["remaining_fraction"].as_f64()?) * 100.0;
-            let resets_at = unix_from_utc(bucket["reset_time"].as_str()?)?;
-            Window::new(used_percent, resets_at, now, now)
+        let window = |name: &str| agy_window(&payload["quota"][name], now);
+        Self {
+            five_hour: window("gemini-5h"),
+            seven_day: window("gemini-weekly"),
+        }
+    }
+
+    /// Reads what `claude -p /usage` prints, with lines such as
+    /// `Current session: 91% used · 3h 26m of 5h · resets Dec 24 at 6:50pm (UTC)`.
+    pub fn from_claude_usage(output: &[u8], now: i64) -> Self {
+        let output = String::from_utf8_lossy(output);
+        let window = |label: &str| {
+            let line = output.lines().find_map(|l| l.strip_prefix(label))?;
+            let (used_percent, rest) = line.split_once("% used")?;
+            let used_percent = used_percent.trim().parse().ok()?;
+            match rest.split_once("resets ") {
+                Some((_, reset)) => {
+                    let reset = reset.split(" (").next()?.trim();
+                    Window::new(used_percent, unix_from_local(reset, now)?, now, now)
+                }
+                None => Window::unused(used_percent, now),
+            }
+        };
+        Self {
+            five_hour: window("Current session:"),
+            seven_day: window("Current week (all models):"),
+        }
+    }
+
+    /// Reads what `agy usage --json` prints.
+    pub fn from_agy_usage(output: &[u8], now: i64) -> Self {
+        let output: Value = serde_json::from_slice(output).unwrap_or_default();
+        let groups = output["command"]["data"]["groups"].as_array();
+        let buckets: Vec<_> = groups
+            .into_iter()
+            .flatten()
+            .filter_map(|group| group["buckets"].as_array())
+            .flatten()
+            .collect();
+        let window = |id: &str| {
+            let bucket = buckets.iter().find(|b| b["id"] == id)?;
+            if bucket["reset_time"].is_null() {
+                return Window::unused(agy_used_percent(bucket)?, now);
+            }
+            agy_window(bucket, now)
         };
         Self {
             five_hour: window("gemini-5h"),
@@ -88,6 +142,14 @@ impl Limits {
 
     pub fn is_empty(&self) -> bool {
         self.five_hour.is_none() && self.seven_day.is_none()
+    }
+
+    /// This reading, with the windows it lacks taken from the other one.
+    pub fn or(self, other: Self) -> Self {
+        Self {
+            five_hour: self.five_hour.or(other.five_hour),
+            seven_day: self.seven_day.or(other.seven_day),
+        }
     }
 
     /// Combines two readings window by window, keeping the newer one of each.
@@ -103,34 +165,14 @@ impl Limits {
     }
 }
 
-/// Unix seconds of a time written like `2026-12-24T10:04:54Z`.
-fn unix_from_utc(text: &str) -> Option<i64> {
-    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
-    let numbers = |text: &str, separator| -> Option<[i64; 3]> {
-        let parts: Result<Vec<u16>, _> = text.split(separator).map(str::parse).collect();
-        parts
-            .ok()?
-            .try_into()
-            .ok()
-            .map(|p: [u16; 3]| p.map(i64::from))
-    };
-    let [year, month, day] = numbers(date, '-')?;
-    // Whole seconds are enough.
-    let [hour, minute, second] = numbers(time.split('.').next()?, ':')?;
-    let in_range = (1970..=9999).contains(&year)
-        && (1..=12).contains(&month)
-        && (1..=31).contains(&day)
-        && hour < 24
-        && minute < 60
-        && second <= 60;
-    // Years start in March here, so a leap day is the last day of its year.
-    let (y, m) = if month > 2 {
-        (year, month - 3)
-    } else {
-        (year - 1, month + 9)
-    };
-    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 719_468;
-    in_range.then_some(((days * 24 + hour) * 60 + minute) * 60 + second)
+/// The Antigravity CLI says what is left, not what is used.
+fn agy_used_percent(bucket: &Value) -> Option<f64> {
+    Some((1.0 - bucket["remaining_fraction"].as_f64()?) * 100.0)
+}
+
+fn agy_window(bucket: &Value, now: i64) -> Option<Window> {
+    let resets_at = unix_from_utc(bucket["reset_time"].as_str()?)?;
+    Window::new(agy_used_percent(bucket)?, resets_at, now, now)
 }
 
 #[cfg(test)]
@@ -213,20 +255,48 @@ mod tests {
     }
 
     #[test]
-    fn utc_times() {
-        for (text, unix) in [
-            ("1970-01-01T00:00:00Z", Some(0)),
-            ("2000-02-29T23:59:59Z", Some(951_868_799)),
-            ("2000-03-01T00:00:00Z", Some(951_868_800)),
-            ("2026-12-24T10:04:54.250Z", Some(1_798_106_694)),
-            ("2027-01-01T00:00:00Z", Some(1_798_761_600)),
-            ("2026-13-01T00:00:00Z", None),
-            ("2026-12-24T10:04:54+08:00", None),
-            ("2026-12-24", None),
-            ("", None),
-        ] {
-            assert_eq!(unix_from_utc(text), unix, "{text}");
-        }
+    fn claude_usage_text() {
+        let text = "You are currently using your subscription\n\n\
+            Current session: 91% used · 3h 26m of 5h · resets Dec 24 at 6:50pm (UTC)\n\
+            Current week (all models): 35% used · day 5 of 7 · resets Dec 27 at 12pm (UTC)\n\
+            Current week (Fable): 11% used · resets Dec 27 at 12pm (UTC)\n";
+        let limits = Limits::from_claude_usage(text.as_bytes(), NOW);
+        let resets = |text| unix_from_local(text, NOW).unwrap();
+        let five_hour = window(91.0, resets("Dec 24 at 6:50pm"), NOW);
+        assert_eq!(limits.five_hour, Some(five_hour));
+        let seven_day = window(35.0, resets("Dec 27 at 12pm"), NOW);
+        assert_eq!(limits.seven_day, Some(seven_day));
+    }
+
+    #[test]
+    fn claude_usage_without_a_reset() {
+        let read = |text: &str| Limits::from_claude_usage(text.as_bytes(), NOW).five_hour;
+        assert_eq!(
+            read("Current session: 0% used"),
+            Some(window(0.0, NOW + 3600, NOW))
+        );
+        assert_eq!(read("Current session: 5% used"), None);
+        assert_eq!(read("Current session: 5% used · resets soon"), None);
+        assert_eq!(read("Not logged in"), None);
+    }
+
+    #[test]
+    fn agy_usage_json() {
+        let json = br#"{"command":{"data":{"groups":[
+            {"buckets":[{"id":"gemini-weekly","remaining_fraction":0.75,"reset_time":"2026-12-28T12:33:28Z"},
+                        {"id":"gemini-5h","remaining_fraction":1}]},
+            {"buckets":[{"id":"3p-5h","remaining_fraction":0.5}]}]}}}"#;
+        let limits = Limits::from_agy_usage(json, NOW);
+        assert_eq!(limits.five_hour, Some(window(0.0, NOW + 3600, NOW)));
+        assert_eq!(limits.seven_day, Some(window(25.0, 1_798_461_208, NOW)));
+        assert!(Limits::from_agy_usage(b"signed out", NOW).is_empty());
+    }
+
+    #[test]
+    fn a_window_that_starts_later_beats_an_unused_one() {
+        let unused = Window::unused(0.0, NOW).unwrap();
+        let started = window(1.0, NOW + 5 * 3600, NOW + 60);
+        assert_eq!(unused.newer(started), started);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +19,7 @@ fn tally(home: &Path, args: &[&str], config_dir: Option<&str>, input: &str) -> O
     command
         .args(args)
         .env("HOME", home)
+        .env("PATH", home.join("bin"))
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("NO_COLOR");
     if let Some(dir) = config_dir {
@@ -94,6 +96,70 @@ fn prompt_is_coloured_through_a_pipe() {
             .unwrap()
             .contains("\x1b[31m96%\x1b[0m")
     );
+    fs::remove_dir_all(home).unwrap();
+}
+
+/// A stand-in for a command line tool, which counts its runs in `<name>.runs`.
+fn fake_tool(home: &Path, name: &str, script: &str) {
+    let path = home.join("bin").join(name);
+    fs::create_dir_all(home.join("bin")).unwrap();
+    let runs = home.join(format!("{name}.runs"));
+    let script = format!("#!/bin/sh\necho run >> '{}'\n{script}\n", runs.display());
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn runs(home: &Path, name: &str) -> usize {
+    fs::read_to_string(home.join(format!("{name}.runs"))).map_or(0, |text| text.lines().count())
+}
+
+#[test]
+fn now_asks_every_account_and_names_the_silent_ones() {
+    let home = test_home("now");
+    fs::create_dir_all(home.join(".claude-org")).unwrap();
+    // The account is in the answer, so a mix-up would show.
+    let script = r#"case "$CLAUDE_CONFIG_DIR" in *-org) five=7;; "") five=3;; esac
+echo "Current session: $five% used"
+echo "Current week (all models): 0% used""#;
+    fake_tool(&home, "claude", script);
+    tally(&home, &["record"], None, &payload(5, 6));
+    tally(&home, &["record"], Some("/x/.claude-org"), &payload(8, 9));
+    let shown = tally(&home, &["now"], Some("/x/.claude-org"), "");
+    // Without a reset time only 0% is believable, so the 5-hour numbers stay as saved.
+    assert_eq!(
+        String::from_utf8(shown.stdout).unwrap(),
+        "claude 5% · 0%   org 8% · 0%\n"
+    );
+    assert_eq!(shown.status.code(), Some(1));
+    let error = String::from_utf8(shown.stderr).unwrap();
+    assert_eq!(error, "tally: no live limits for claude, org\n");
+    fake_tool(
+        &home,
+        "claude",
+        &script
+            .replace("five=7", "five=0")
+            .replace("five=3", "five=0"),
+    );
+    let shown = tally(&home, &["now"], None, "");
+    assert_eq!(
+        String::from_utf8(shown.stdout).unwrap(),
+        "claude 0% · 0%   org 0% · 0%\n"
+    );
+    assert!(shown.status.success() && shown.stderr.is_empty());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn refresh_is_silent_and_shared_by_shells_opened_together() {
+    let home = test_home("refresh");
+    fake_tool(&home, "claude", "echo broken; exit 1");
+    tally(&home, &["record"], None, &payload(5, 6));
+    assert_eq!(runs(&home, "claude"), 0);
+    assert_silent(&tally(&home, &["refresh"], None, ""));
+    assert_silent(&tally(&home, &["refresh"], None, ""));
+    assert_eq!(runs(&home, "claude"), 1);
+    let shown = tally(&home, &[], None, "");
+    assert_eq!(String::from_utf8(shown.stdout).unwrap(), "claude 5% · 6%\n");
     fs::remove_dir_all(home).unwrap();
 }
 

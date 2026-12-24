@@ -12,7 +12,8 @@ use std::time::Duration;
 use crate::limits::{Limits, Window};
 
 const EXTENSION: &str = "limits";
-const DEFAULT_ACCOUNT: &str = "claude";
+/// The account in `~/.claude`.
+pub const DEFAULT_ACCOUNT: &str = "claude";
 /// The Antigravity CLI, which has one account.
 pub const AGY_ACCOUNT: &str = "agy";
 const LOCK_TRIES: u32 = 100;
@@ -30,9 +31,25 @@ pub fn claude_account(config_dir: Option<&OsStr>) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// Merges a reading into the account's file. A lock covers the read and the write, and a rename
-/// replaces the file whole, so parallel sessions lose nothing and `load_all` needs no lock.
+/// Merges a reading into the account's file: only what is newer is kept.
 pub fn save(dir: &Path, account: &str, reading: Limits, now: i64) -> io::Result<()> {
+    update(dir, account, reading, now, Limits::merge)
+}
+
+/// Saves a reading known to be live: it replaces the saved windows even when it is lower.
+pub fn save_live(dir: &Path, account: &str, reading: Limits, now: i64) -> io::Result<()> {
+    update(dir, account, reading, now, |saved, live| live.or(saved))
+}
+
+/// Combines a reading with the account's file. A lock covers the read and the write, and a rename
+/// replaces the file whole, so parallel sessions lose nothing and `load_all` needs no lock.
+fn update(
+    dir: &Path,
+    account: &str,
+    reading: Limits,
+    now: i64,
+    combine: impl Fn(Limits, Limits) -> Limits,
+) -> io::Result<()> {
     if reading.is_empty() {
         return Ok(());
     }
@@ -46,7 +63,7 @@ pub fn save(dir: &Path, account: &str, reading: Limits, now: i64) -> io::Result<
         // It may hold a newer reading than this one, so leave it alone.
         Err(error) => return Err(error),
     };
-    let merged = saved.merge(reading);
+    let merged = combine(saved, reading);
     if merged == saved {
         return Ok(());
     }
@@ -199,6 +216,20 @@ mod tests {
         save(&dir, "claude", reading(40.0, 59.0), NOW + 5).unwrap();
         save(&dir, "claude", Limits::default(), NOW + 6).unwrap();
         assert_eq!(load_all(&dir, NOW)[0].1, reading(50.0, 60.0));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_live_reading_replaces_a_higher_one() {
+        let dir = test_dir("live");
+        save(&dir, "claude", reading(50.0, 60.0), NOW).unwrap();
+        let live = Limits {
+            seven_day: None,
+            ..reading(40.0, 0.0)
+        };
+        save_live(&dir, "claude", live, NOW).unwrap();
+        save_live(&dir, "claude", Limits::default(), NOW).unwrap();
+        assert_eq!(load_all(&dir, NOW)[0].1, reading(40.0, 60.0));
         fs::remove_dir_all(dir).unwrap();
     }
 

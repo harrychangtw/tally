@@ -10,21 +10,29 @@ For each account: how much of the 5-hour limit is used, then of the weekly limit
 
 - From 80% the number is yellow and its reset time follows; from 95% it is red.
 - `–` means the window has reset since the last reading, or was never seen.
-- A trailing `(3h)` is the age of the reading, shown once it is over an hour old. An idle session
-  that repeats the same number makes it look new again.
+- A dim number with an age, such as `(12m)`, was read more than five minutes ago.
+
+`tally now` asks for live numbers, waits for them (two or three seconds) and prints the line.
 
 ## How it works
 
-Claude Code sends your limits to its [status line](https://code.claude.com/docs/en/statusline)
-command. `tally record` saves them, one small file per account in `~/.local/state/tally`, and
-prints nothing, so no status line appears. `tally` prints what was saved. There is no network
-access, no login is read and nothing runs in the background.
+Numbers are saved in `~/.local/state/tally`, one small file per account, from two sources:
 
-So the numbers are as new as your last Claude Code activity on this computer. Use on claude.ai
-or another machine shows up the next time Claude Code runs here.
+- **While you work:** Claude Code and the Antigravity CLI send your limits to their
+  [status line](https://code.claude.com/docs/en/statusline) command. `tally record` saves them and
+  prints nothing, so no status line appears.
+- **When a shell opens:** `tally refresh` runs `claude -p /usage` for each Claude account and
+  `agy usage --json`, in the background. Neither starts a conversation or uses tokens. Shells
+  opened within 15 seconds of each other share one refresh.
 
-Within one window the highest reading is kept, because an idle session can repeat an old one. If
-Anthropic lowers your usage without moving the reset time, delete the account's file to start over.
+Printing the line only reads the files. tally itself reads no login and keeps nothing running.
+
+Only accounts that `tally record` has seen are refreshed, and only those in `~/.claude` or
+`~/.claude-<name>`. If an update of either tool changes its report, the age keeps growing and
+`tally now` names the account.
+
+Between refreshes the highest reading of a window is kept, because an idle session can repeat an
+old one. A live reading always replaces the saved one.
 
 ## Install
 
@@ -67,6 +75,17 @@ format = "$output"
 
 ```sh
 [[ -o interactive && -x ~/.local/bin/tally ]] && ~/.local/bin/tally
+```
+
+To refresh when a shell opens, and redraw the prompt when the numbers arrive, add at the end of
+`~/.zshrc`:
+
+```sh
+if [[ -o zle && -x ~/.local/bin/tally ]]; then
+  _tally_done() { local fd=$1; zle -F $fd; exec {fd}<&-; zle reset-prompt }
+  exec {_tally_fd}< <(~/.local/bin/tally refresh)
+  zle -F $_tally_fd _tally_done
+fi
 ```
 
 Accounts are named after their directory: `~/.claude` is `claude`, `~/.claude-org` is `org`. Two
