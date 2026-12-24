@@ -1,0 +1,18 @@
+[package]
+name = "tally"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Claude usage limits in one line when a shell opens"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
