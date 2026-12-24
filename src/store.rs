@@ -13,12 +13,14 @@ use crate::limits::{Limits, Window};
 
 const EXTENSION: &str = "limits";
 const DEFAULT_ACCOUNT: &str = "claude";
+/// The Antigravity CLI, which has one account.
+pub const AGY_ACCOUNT: &str = "agy";
 const LOCK_TRIES: u32 = 100;
 const LOCK_PAUSE: Duration = Duration::from_millis(10);
 
 /// The short name of the account behind a `CLAUDE_CONFIG_DIR`: `~/.claude-org` is `org`, and
 /// `~/.claude` or no value is `claude`.
-pub fn account_name(config_dir: Option<&OsStr>) -> Option<String> {
+pub fn claude_account(config_dir: Option<&OsStr>) -> Option<String> {
     let Some(dir) = config_dir.filter(|d| !d.is_empty()) else {
         return Some(DEFAULT_ACCOUNT.to_owned());
     };
@@ -53,7 +55,7 @@ pub fn save(dir: &Path, account: &str, reading: Limits, now: i64) -> io::Result<
     fs::rename(&temporary, &path)
 }
 
-/// Every account with saved limits: `claude` first, then by name.
+/// Every account with saved limits: `claude` first, `agy` last, the others by name.
 pub fn load_all(dir: &Path, now: i64) -> Vec<(String, Limits)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -70,7 +72,12 @@ pub fn load_all(dir: &Path, now: i64) -> Vec<(String, Limits)> {
             (!limits.is_empty()).then_some((name, limits))
         })
         .collect();
-    accounts.sort_by(|(a, _), (b, _)| (a != DEFAULT_ACCOUNT, a).cmp(&(b != DEFAULT_ACCOUNT, b)));
+    let rank = |name: &str| match name {
+        DEFAULT_ACCOUNT => 0,
+        AGY_ACCOUNT => 2,
+        _ => 1,
+    };
+    accounts.sort_by(|(a, _), (b, _)| (rank(a), a).cmp(&(rank(b), b)));
     accounts
 }
 
@@ -157,7 +164,7 @@ mod tests {
             (Some("/"), None),
         ] {
             assert_eq!(
-                account_name(dir.map(OsStr::new)).as_deref(),
+                claude_account(dir.map(OsStr::new)).as_deref(),
                 name,
                 "{dir:?}"
             );
@@ -165,14 +172,14 @@ mod tests {
     }
 
     #[test]
-    fn saves_and_lists_claude_first() {
+    fn lists_claude_first_and_agy_last() {
         let dir = test_dir("list");
-        for account in ["beta", "claude", "alpha"] {
+        for account in ["beta", "agy", "claude", "alpha"] {
             save(&dir, account, reading(41.5, 28.0), NOW).unwrap();
         }
         let all = load_all(&dir, NOW);
         let names: Vec<_> = all.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["claude", "alpha", "beta"]);
+        assert_eq!(names, ["claude", "alpha", "beta", "agy"]);
         assert_eq!(all[0].1, reading(41.5, 28.0));
         fs::remove_dir_all(dir).unwrap();
     }

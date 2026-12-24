@@ -3,7 +3,7 @@ name = "tally"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Claude usage limits in one line, in the prompt or when a shell opens"
+description = "Claude and Antigravity usage limits in one line, in the prompt or when a shell opens"
 license = "MIT"
 publish = false
 

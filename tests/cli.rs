@@ -70,6 +70,20 @@ fn records_two_accounts_and_shows_them() {
 }
 
 #[test]
+fn records_agy_apart_from_claude() {
+    let home = test_home("agy");
+    let quota = r#"{"quota":{"gemini-weekly":{"remaining_fraction":0.5,"reset_time":"2000-01-01T00:00:00Z"}}}"#;
+    assert_silent(&tally(&home, &["record", "agy"], None, quota));
+    assert_silent(&tally(&home, &["record"], None, &payload(5, 6)));
+    let shown = tally(&home, &[], None, "");
+    assert_eq!(
+        String::from_utf8(shown.stdout).unwrap(),
+        "claude 5% · 6%   agy – · –\n"
+    );
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn prompt_is_coloured_through_a_pipe() {
     let home = test_home("prompt");
     assert_silent(&tally(&home, &["prompt"], None, ""));

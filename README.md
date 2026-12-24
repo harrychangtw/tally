@@ -1,9 +1,9 @@
 # tally
 
-Claude usage limits in one line, in your prompt or when a shell opens.
+Claude and Antigravity usage limits in one line, in your prompt or when a shell opens.
 
 ```
-claude 56% · 67%   org 91% (4:50pm) · 29% (3h)
+claude 56% · 67%   org 91% (4:50pm) · 29% (3h)   agy 0% · 30%
 ```
 
 For each account: how much of the 5-hour limit is used, then of the weekly limit.
@@ -40,6 +40,13 @@ through `CLAUDE_CONFIG_DIR`:
 
 ```json
 "statusLine": { "type": "command", "command": "~/.local/bin/tally record" }
+```
+
+For the Antigravity CLI (`agy`, Gemini quota only), add this to
+`~/.gemini/antigravity-cli/settings.json`. Its own status line stays:
+
+```json
+"statusLine": { "type": "command", "command": "~/.local/bin/tally record agy", "enabled": true, "stack_with_default": true }
 ```
 
 Then show it in one of two places.
